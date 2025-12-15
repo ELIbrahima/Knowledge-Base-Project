@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    
+    <!-- Contenu de votre ancien fichier Frontend/Sidebar_CSS.html -->
+    <style>
+      body, html {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        font-size: 14px;
+        margin: 0;
+        padding: 0;
+        color: #202124;
+      }
+      .container {
+        padding: 20px;
+      }
+      .form-group {
+        margin-bottom: 16px;
+      }
+      label {
+        display: block;
+        margin-bottom: 6px;
+        font-weight: 600;
+        color: #3c4043;
+      }
+      select, input {
+        width: 100%;
+        padding: 10px;
+        box-sizing: border-box;
+        border: 1px solid #dadce0;
+        border-radius: 4px;
+        font-size: 14px;
+      }
+      select:focus, input:focus {
+        outline: none;
+        border-color: #1a73e8;
+      }
+      button {
+        width: 100%;
+        padding: 12px 15px;
+        border: none;
+        background-color: #1a73e8; /* Google Blue */
+        color: white;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: bold;
+        transition: background-color 0.2s;
+      }
+      button:hover {
+        background-color: #287ae6;
+      }
+      .radio-group {
+        padding-top: 6px;
+      }
+      .radio-group-item {
+        display: flex;
+        align-items: center; /* La ligne magique pour l'alignement vertical */
+        margin-bottom: 8px;
+      }
+      .radio-group-item input {
+        width: auto; /* On annule la largeur de 100% pour les radios */
+        margin-right: 8px; /* On ajoute un petit espace */
+      }
+      .radio-group-item label {
+        margin-bottom: 0; /* On annule la marge pour les labels des radios */
+        font-weight: normal; /* On met le texte en normal */
+      }
+      .tag-group-item, .radio-group-item {
+        display: flex;
+        align-items: center; /* La ligne magique pour l'alignement vertical */
+        margin-bottom: 8px;
+      }
+      .tag-group-item input, .radio-group-item input {
+        width: auto; /* On annule la largeur de 100% pour les checkbox/radios */
+        margin-right: 8px; /* On ajoute un petit espace */
+      }
+      .tag-group-item label, .radio-group-item label {
+        margin-bottom: 0; /* On annule la marge pour les labels */
+        font-weight: normal; /* On met le texte en normal */
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Contenu de votre ancien fichier Frontend/Sidebar.html -->
+    <div class="container">
+      <h2>Naming Tool</h2>
+
+      <div class="form-group">
+        <label style="font-weight: bold;">Naming Rule</label>
+        <div class="radio-group">
+          <div class="radio-group-item">
+            <input type="radio" id="rule-evolving" name="naming-rule" value="evolving" checked>
+            <label for="rule-evolving">Evolving (Version)</label>
+          </div>
+          <div class="radio-group-item">
+            <input type="radio" id="rule-event" name="naming-rule" value="event">
+            <label for="rule-event">Event-based (Date)</label>
+          </div>
+          <div class="radio-group-item">
+            <input type="radio" id="rule-general" name="naming-rule" value="general">
+            <label for="rule-general">General (No Date/Version)</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label for="context-select">Context</label>
+        <select id="context-select" disabled>
+          <option class="loader">Loading...</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="doctype-select">Document Type</label>
+        <select id="doctype-select" disabled>
+          <option class="loader">Loading...</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label for="descriptor-input">Descriptor</label>
+        <input type="text" id="descriptor-input" placeholder="e.g., Mechanical Spec Sensor G5">
+      </div>
+
+      <div class="form-group" id="date-container" style="display: none;">
+        <label for="date-input">Document Date (auto)</label>
+        <input type="text" id="date-input" disabled>
+      </div>
+
+      <div class="form-group" id="version-container">
+        <label for="version-input">Version</label>
+        <input type="text" id="version-input" placeholder="e.g., v1.0">
+      </div>
+
+      <button id="main-button">Generate & Apply Name</button>
+    </div>
+
+    <!-- Contenu de votre ancien fichier Frontend/Sidebar_JS.html -->
+    <script>
+      // S'exécute quand la sidebar est chargée
+      (function bootNamer() {
+        // Brancher les listeners UI
+        const btn = document.getElementById('main-button');
+        if (btn) btn.addEventListener('click', handleGenerateName);
+        document.querySelectorAll('input[name="naming-rule"]').forEach(radio => {
+          radio.addEventListener('change', updateFormVisibility);
+        });
+
+        // ⬇ AJOUTE CE BLOC ICI (garde-fou si aucun fichier n'est sélectionné)
+      google.script.run.withSuccessHandler(function(id){
+        if (!id) {
+          const b = document.getElementById('main-button');
+          if (b) {
+            b.disabled = true;
+            b.title = 'Open the add-on from a specific file to name it.';
+          }
+          const note = document.createElement('p');
+          note.style.color = '#6b7280';
+          note.style.margin = '8px 0 0';
+          note.textContent = 'Tip: Select a file in Drive and open the add-on to name it.';
+          const container = document.querySelector('.container');
+          if (container) container.insertBefore(note, container.firstChild.nextSibling);
+        }
+      }).getCurrentFileId();
+      // ⬆ FIN DU BLOC AJOUTÉ
+
+
+        // Bootstrap instantané depuis le fragment injecté
+        const bs = window.__BOOTSTRAP__ && window.__BOOTSTRAP__.namerInit;
+        if (bs) {
+          onDataReceived(bs);
+        } else {
+          // Fallback RPC si jamais le bootstrap n'est pas présent
+          google.script.run
+            .withSuccessHandler(onDataReceived)
+            .withFailureHandler(onFailure)
+            .getNamerConfigData();
+        }
+      })();
+      function onDataReceived(data) {
+        if (data.error) { return alert("Error: " + data.error); }
+
+        const contextSelect = document.getElementById('context-select');
+        const docTypeSelect = document.getElementById('doctype-select');
+
+        populateSelect(contextSelect, data.products, true);
+        contextSelect.disabled = false;
+
+        populateSelect(docTypeSelect, data.docTypes, false);
+        docTypeSelect.disabled = false;
+
+        updateFormVisibility();
+      }
+
+      function onFailure(error) { alert("Error: " + error.message); }
+
+      function populateSelect(selectElement, options, isContext) {
+        selectElement.innerHTML = '';
+        options.forEach(option => {
+          const newOption = document.createElement('option');
+          if (isContext) {
+            newOption.value = option.code;
+            newOption.textContent = option.name;
+          } else {
+            newOption.value = option;
+            newOption.textContent = option;
+          }
+          selectElement.appendChild(newOption);
+        });
+      }
+
+      function updateFormVisibility() {
+        const versionContainer = document.getElementById('version-container');
+        const dateContainer = document.getElementById('date-container');
+
+        if (document.getElementById('rule-evolving').checked) {
+          versionContainer.style.display = 'block';
+          dateContainer.style.display = 'none';
+        } else if (document.getElementById('rule-event').checked) {
+          versionContainer.style.display = 'none';
+          dateContainer.style.display = 'block';
+        } else { // General
+          versionContainer.style.display = 'none';
+          dateContainer.style.display = 'none';
+        }
+      }
+
+      function handleGenerateName() {
+        const button = document.getElementById('main-button');
+        button.textContent = 'Processing...';
+        button.disabled = true;
+
+        const formData = {
+          rule: document.querySelector('input[name="naming-rule"]:checked').value,
+          contextCode: document.getElementById('context-select').value,
+          docType: document.getElementById('doctype-select').value,
+          descriptor: document.getElementById('descriptor-input').value,
+          version: document.getElementById('version-input').value
+        };
+
+        // On appelle notre nouvelle fonction backend unifiée
+        google.script.run
+          .withSuccessHandler(function(response) {
+            if (response.success) {
+              kmToast(response.message, 'success');
+              setTimeout(() => google.script.host.close(), 900);
+            } else {
+              kmToast('Error: ' + response.error, 'error');
+              // On réactive le bouton seulement en cas d'erreur
+              button.textContent = 'Generate & Apply Name';
+              button.disabled = false;
+            }
+          })
+          .withFailureHandler(function(error) {
+            kmToast('An unexpected error occurred: ' + error.message, 'error');
+            button.textContent = 'Generate & Apply Name';
+            button.disabled = false;
+          })
+          .nameAndRegisterDocument(formData);
+      }
+    </script>
+  </body>
+</html>

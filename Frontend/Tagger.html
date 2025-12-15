@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <?!= include('Frontend/Sidebar_CSS'); ?>
+    <base target="_top">
+    <style>
+      h4 { margin-top: 20px; margin-bottom: 10px; border-bottom: 1px solid #eee; padding-bottom: 5px; font-size: 16px; }
+      .tag-group-item { display: flex; align-items: center; margin-bottom: 8px; }
+      .tag-group-item input { width: auto; margin-right: 8px; }
+      .tag-group-item label { font-weight: normal; margin: 0; }
+      #loader { display: none; }
+
+    </style>
+  </head>
+  <body>
+    <div class="container">
+      <h2>Tagging Tool</h2>
+      
+      <div id="classification-tags-container">
+      </div>
+
+      <div id="governance-tags-container">
+      </div>
+
+      <div id="loader" class="loader" style="display:none">
+        <p>Loading tags...</p>
+      </div>
+
+
+      <br>
+      <button id="save-tags-button">Save Tags</button>
+    </div>
+
+    <script>
+      (function bootTagger() {
+        // Polyfill CSS.escape (sélecteurs sûrs)
+        const escSel = (window.CSS && CSS.escape) ? CSS.escape : (s => String(s).replace(/"/g, '\\"'));
+
+        // Bouton Save (attaché sur chaque injection; pas de global persistant)
+        const saveBtn = document.getElementById('save-tags-button');
+        if (saveBtn) saveBtn.addEventListener('click', handleSaveTags);
+
+        // Containers
+        const classificationContainer = document.getElementById('classification-tags-container');
+        const governanceContainer     = document.getElementById('governance-tags-container');
+
+        // Désactiver si aucun fichier courant (ouvert en “mode accueil”)
+        google.script.run.withSuccessHandler(function(id){
+          if (!id) {
+            const btn = document.getElementById('save-tags-button');
+            if (btn) {
+              btn.disabled = true;
+              btn.title = 'Open the add-on from a specific file to tag it.';
+            }
+            // Optionnel : message discret
+            const note = document.createElement('p');
+            note.style.color = '#6b7280';
+            note.style.margin = '8px 0 0';
+            note.textContent = 'Tip: Select a file in Drive and open the add-on to tag it.';
+            const container = document.querySelector('.container');
+            if (container) container.insertBefore(note, container.firstChild.nextSibling);
+          }
+        }).getCurrentFileId();
+
+
+        // 1) Si le bootstrap inclut le HTML pré-rendu -> affichage INSTANTANÉ
+        const bs = (window.__BOOTSTRAP__ && window.__BOOTSTRAP__.taggerInit) ? window.__BOOTSTRAP__ : null;
+        if (bs && bs.taggerHtml) {
+          // reset pour éviter tout doublon si on revient sur l’onglet
+          if (classificationContainer) classificationContainer.innerHTML = '';
+          if (governanceContainer)     governanceContainer.innerHTML     = '';
+
+          if (classificationContainer) classificationContainer.innerHTML = bs.taggerHtml.htmlClassif || '';
+          if (governanceContainer)     governanceContainer.innerHTML     = bs.taggerHtml.htmlGov || '';
+
+          if (Array.isArray(bs.taggerInit.savedTags)) {
+            applySavedTags(bs.taggerInit.savedTags);
+          }
+          return; // fini -> zéro loading, zéro attente
+        }
+
+        // 2) Sinon, fallback RPC (rare) : montrer le loader et construire après réponse
+        const loader = document.getElementById('loader');
+        if (loader) loader.style.display = 'block';
+
+        google.script.run
+          .withSuccessHandler(function(data){
+            if (loader) loader.style.display = 'none';
+            buildFromData(data);
+          })
+          .withFailureHandler(function(err){
+            if (loader) loader.style.display = 'none';
+            alert("An unexpected error occurred: " + (err && err.message ? err.message : err));
+          })
+          .getTaggerInitDataCombined();
+
+        // ===== Helpers =====
+        function buildFromData(data) {
+          if (!data || data.success === false) {
+            alert("Error: " + (data && data.error ? data.error : 'Unknown error'));
+            return;
+          }
+
+          if (classificationContainer) classificationContainer.innerHTML = '';
+          if (governanceContainer)     governanceContainer.innerHTML     = '';
+
+          const tagsByCat = data.tags || {};
+          const order     = data.order || [];
+
+          order.forEach(category => {
+            const values = tagsByCat[category] || [];
+            if (category === 'DOCUMENT_STATUS' || category === 'CONFIDENTIALITY') {
+              createTagGroup(governanceContainer, category, values, 'radio');
+            } else {
+              createTagGroup(classificationContainer, category, values, 'checkbox');
+            }
+          });
+
+          if (Array.isArray(data.savedTags)) {
+            applySavedTags(data.savedTags);
+          }
+        }
+
+        function createTagGroup(container, category, values, type) {
+          if (!container) return;
+          const title = document.createElement('h4');
+          title.textContent = category.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+          container.appendChild(title);
+
+          values.forEach(value => {
+            const itemDiv = document.createElement('div');
+            itemDiv.className = 'tag-group-item';
+
+            const input = document.createElement('input');
+            input.type = type;
+            input.id = category + '_' + String(value).replace(/\s+/g, '-');
+            input.name = category;
+            input.value = value;
+
+            const label = document.createElement('label');
+            label.htmlFor = input.id;
+            label.textContent = value;
+
+            itemDiv.appendChild(input);
+            itemDiv.appendChild(label);
+            container.appendChild(itemDiv);
+          });
+        }
+
+        function applySavedTags(savedTags) {
+          savedTags.forEach(savedTag => {
+            const inputs = document.querySelectorAll(`input[value="${escSel(savedTag)}"]`);
+            inputs.forEach(input => { input.checked = true; });
+          });
+        }
+
+        function handleSaveTags() {
+          const button = document.getElementById('save-tags-button');
+          button.textContent = 'Saving...';
+          button.disabled = true;
+
+          // 1) On lit les sélections de l’UI
+          const selectedTags = {};
+          document.querySelectorAll('input[type="checkbox"]:checked').forEach(checkbox => {
+            (selectedTags[checkbox.name] ||= []).push(checkbox.value);
+          });
+          document.querySelectorAll('input[type="radio"]:checked').forEach(radio => {
+            selectedTags[radio.name] = radio.value;
+          });
+
+          // 2) On récupère explicitement le fileId courant côté serveur (Drive)
+          google.script.run
+            .withSuccessHandler(function(fileId) {
+              if (!fileId) {
+                kmToast('No current file selected. Open from Drive → Open Knowledge Manager.', 'error');
+                button.textContent = 'Save Tags';
+                button.disabled = false;
+                return;
+              }
+
+              // 3) On enregistre les tags pour CE fileId (pas de fallback, pas d’ambiguïté)
+              google.script.run
+                .withSuccessHandler(function(response) {
+                  if (response && response.success) {
+                    kmToast(response.message || 'Tags updated', 'success');
+                  } else {
+                    kmToast('Error: ' + (response && response.error ? response.error : 'Unknown'), 'error');
+                  }
+                  button.textContent = 'Save Tags';
+                  button.disabled = false;
+                })
+                .withFailureHandler(function(error) {
+                  kmToast('Unexpected error: ' + (error && error.message ? error.message : error), 'error');
+                  button.textContent = 'Save Tags';
+                  button.disabled = false;
+                })
+                .saveTagsToFile(fileId, selectedTags);
+            })
+            .withFailureHandler(function(err) {
+              kmToast('Cannot read current fileId: ' + (err && err.message ? err.message : err), 'error');
+              button.textContent = 'Save Tags';
+              button.disabled = false;
+            })
+            .getCurrentFileId(); // ← appelle la fonction serveur qui renvoie le fileId Drive courant
+        }
+
+
+      })();
+    </script>
+  </body>
+</html>

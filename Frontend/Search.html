@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <?!= include('Frontend/Sidebar_CSS'); ?>
+    <base target="_top">
+  </head>
+  
+  <body>
+    <div class="container">
+      <h2>Advanced Search</h2>
+
+      <div class="form-group">
+        <label for="search-input">Search by Keyword</label>
+        <input type="text" id="search-input" placeholder="Enter a keyword, product code, etc.">
+      </div>
+
+      <!-- NOUVEAU BLOC POUR LES FILTRES PAR TAGS 25/09/2025 -->
+      <!-- Filter by Tags (accordéon) -->
+      <label class="km-section-title">Filter by Tags</label>
+      <div class="km-accordion is-open" id="acc-tags">
+        <button class="km-acc-toggle" aria-expanded="true">Tags</button>
+        <div class="km-acc-panel">
+          <div id="tags-filter-container" style="margin-top: 8px;">
+            <p class="loader" style="display:none">Loading filters...</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Filter by Governance (accordéon) -->
+      <label class="km-section-title">Filter by Governance</label>
+      <div class="km-accordion" id="acc-gov">
+        <button class="km-acc-toggle" aria-expanded="false">Governance</button>
+        <div class="km-acc-panel">
+          <div id="gov-filter-container" style="margin-top:8px;">
+            <div class="form-group">
+              <label style="font-weight:bold;">Document Status</label>
+              <div class="radio-group" id="gov-status"></div>
+            </div>
+            <div class="form-group">
+              <label style="font-weight:bold;">Confidentiality</label>
+              <div class="radio-group" id="gov-conf"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- FIN DU NOUVEAU BLOC -->
+
+      <button id="search-button">Search</button>
+
+      <!-- Meta résultats + pagination -->
+      <div id="results-meta" style="display:none; margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+        <span id="results-count" style="font-weight:600;"></span>
+        <div class="km-pager" style="display:flex; align-items:center; gap:8px;">
+          <button id="prev-page" class="km-btn" disabled title="Previous page">&lt;</button>
+          <span id="page-range" style="min-width:110px; text-align:center;"></span>
+          <button id="next-page" class="km-btn" disabled title="Next page">&gt;</button>
+        </div>
+      </div>
+
+      <hr style="margin: 20px 0;">
+
+      <div id="results-container">
+        <p>Results will appear here.</p>
+      </div>
+    </div>
+
+    <script>
+    // Mini utilitaire local et idempotent (décocher un radio en recliquant)
+    (function(){
+      if (window.enableRadiosUncheck) return; // évite les doublons si ré-injecté
+      window.enableRadiosUncheck = function(container){
+        if (!container || container.__kmUncheckBound) return;
+        container.__kmUncheckBound = true;
+
+        function resolveRadioFromTarget(t){
+          if (t && t.tagName === 'INPUT' && t.type === 'radio') return t;
+          const lab = t && t.closest && t.closest('label[for]');
+          if (lab) {
+            const forId = lab.getAttribute('for');
+            if (forId) {
+              const el = document.getElementById(forId);
+              if (el && el.tagName === 'INPUT' && el.type === 'radio') return el;
+            }
+          }
+          return null;
+        }
+
+        // Souris / tactile
+        container.addEventListener('pointerdown', function(e){
+          const r = resolveRadioFromTarget(e.target);
+          if (!r) return;
+          if (r.checked) {
+            e.preventDefault();
+            r.checked = false;
+            r.dispatchEvent(new Event('change', { bubbles:true }));
+          }
+        }, true);
+
+        // Clavier
+        container.addEventListener('keydown', function(e){
+          if (!(e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter')) return;
+          const r = resolveRadioFromTarget(e.target);
+          if (!r) return;
+          if (r.checked) {
+            e.preventDefault();
+            r.checked = false;
+            r.dispatchEvent(new Event('change', { bubbles:true }));
+          }
+        }, true);
+      };
+    })();
+    </script>
+    <script>
+    (function bootSearch() {
+      // Brancher le bouton Search
+      var btn = document.getElementById('search-button');
+      if (btn) btn.addEventListener('click', handleSearch);
+
+      // Containers
+      var filtersContainer = document.getElementById('tags-filter-container');
+      var loader = filtersContainer ? filtersContainer.querySelector('.loader') : null;
+      if (loader) loader.style.display = 'none'; // on évite le flash
+
+      var govStatus = document.getElementById('gov-status');
+      var govConf   = document.getElementById('gov-conf');
+
+      // --- ÉTAT PAGINATION ---
+      var PAGE_SIZE = 50;                 // taille page
+      var currentCriteria = null;         // { keyword, tags[] }
+      var pageToken = null;               // token base64 reçu du serveur (offset)
+      var tokenStack = [];                // pile des tokens passés pour gérer "Prev"
+      var totalResults = 0;               // total
+      var resultsMeta = document.getElementById('results-meta');
+      var elCount = document.getElementById('results-count');
+      var elRange = document.getElementById('page-range');
+      var btnPrev = document.getElementById('prev-page');
+      var btnNext = document.getElementById('next-page');
+
+      // Handlers pager
+      if (btnPrev) btnPrev.addEventListener('click', function(){
+        if (!tokenStack.length) return;
+        // revenir à la page précédente : on met pageToken = dernier token de la pile précédente
+        pageToken = tokenStack.length >= 2 ? tokenStack[tokenStack.length - 2] : null;
+        tokenStack.pop(); // on sort de la page actuelle
+        runSearch(false); // ne pas reconstruire critères
+      });
+      if (btnNext) btnNext.addEventListener('click', function(){
+        // On ne peut cliquer Next que si le serveur nous a donné un nextPageToken
+        if (btnNext.disabled) return;
+        // On empile le token actuel pour pouvoir revenir
+        tokenStack.push(pageToken || '');
+        // le vrai nextPageToken sera fourni par la réponse et stocké dans pageToken
+        runSearch(false);
+      });
+
+
+      // Accordéon (ouverture/fermeture, sans dépendance)
+      // Accordéon (ouverture/fermeture) — singleton pour éviter les doublons après navigation
+      if (!window.__KM_ACC_BOUND__) {
+        document.addEventListener('click', function(e){
+          var t = e.target.closest('.km-acc-toggle');
+          if (!t) return;
+          var acc = t.closest('.km-accordion');
+          var open = acc.classList.toggle('is-open');
+          t.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+        window.__KM_ACC_BOUND__ = true; // garde-fou global : on ne re-binde pas au prochain passage
+      }
+
+
+      // 1) Bootstrap instantané si disponible
+      var bs = (window.__BOOTSTRAP__ && window.__BOOTSTRAP__.searchInit) ? window.__BOOTSTRAP__ : null;
+      if (bs) {
+        if (filtersContainer) {
+          // Si on a un HTML pré-rendu, on l'injecte direct (instantané)
+          if (bs.searchFiltersHtml && typeof bs.searchFiltersHtml === 'string') {
+            filtersContainer.innerHTML = bs.searchFiltersHtml;
+          } else {
+            // Sinon on reconstruit côté client
+            displayTagFilters(bs.searchInit);
+          }
+        }
+         //  Governance depuis le bootstrap
+        if (bs.searchGovernance && bs.searchGovernance.success && bs.searchGovernance.options) {
+          buildGovFilters(bs.searchGovernance.options);
+        }
+
+        return;
+      }
+
+      // 2) Fallback RPC (au cas où le bootstrap n'est pas présent)
+      if (loader) loader.style.display = 'block';
+      google.script.run
+        .withSuccessHandler(function(data) {
+          if (loader) loader.style.display = 'none';
+          displayTagFilters(data);
+        })
+        .withFailureHandler(function(err) {
+          if (loader) loader.style.display = 'none';
+          if (filtersContainer) {
+            filtersContainer.innerHTML = '<p style="color:red">Could not load filters.</p>';
+          }
+        })
+        .getSearchInitDataCombined();
+
+      // === Fonctions existantes, inchangées sauf petits détails de robustesse ===
+
+      function displayTagFilters(data) {
+        if (!filtersContainer) return;
+        if (!data || data.error || data.success === false) {
+          filtersContainer.innerHTML = '<p style="color:red">Could not load filters.</p>';
+          kmToast('Could not load filters', 'error'); 
+          return;
+        }
+        filtersContainer.innerHTML = ''; // Vide le conteneur
+
+        (data.order || []).forEach(function(category) {
+          // Si jamais getTagsConfigData ne filtrait pas, on exclut ici
+          if (category === 'DOCUMENT_STATUS' || category === 'CONFIDENTIALITY') return;
+
+          var title = document.createElement('h4');
+          title.textContent = category.replace(/_/g, ' ');
+          title.style.marginTop = '10px';
+          title.style.marginBottom = '5px';
+          filtersContainer.appendChild(title);
+
+          (data.tags[category] || []).forEach(function(value) {
+            var itemDiv = document.createElement('div');
+            itemDiv.className = 'tag-group-item';
+
+            var checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'tag-filter';
+            checkbox.value = value;
+            checkbox.id = 'filter_' + String(value).replace(/\s+/g,'-');
+
+            var label = document.createElement('label');
+            label.textContent = value;
+            label.htmlFor = checkbox.id;
+            label.style.fontWeight = 'normal';
+
+            itemDiv.appendChild(checkbox);
+            itemDiv.appendChild(label);
+            filtersContainer.appendChild(itemDiv);
+          });
+        });
+      }
+
+      function buildGovFilters(options) {
+        if (!options) return;
+        if (govStatus) {
+          govStatus.innerHTML = '';
+          (options.DOCUMENT_STATUS || []).forEach(function(v){
+            govStatus.appendChild(makeRadio('DOCUMENT_STATUS', v));
+          });
+        }
+        if (govConf) {
+          govConf.innerHTML = '';
+          (options.CONFIDENTIALITY || []).forEach(function(v){
+            govConf.appendChild(makeRadio('CONFIDENTIALITY', v));
+          });
+        }
+        enableRadiosUncheck(govStatus);
+        enableRadiosUncheck(govConf);
+      }
+
+      function makeRadio(name, value) {
+        var wrap = document.createElement('div');
+        wrap.className = 'radio-group-item';
+        var inp = document.createElement('input');
+        inp.type = 'radio';
+        inp.name = name;
+        inp.id   = name + '_' + String(value).replace(/\s+/g,'-');
+        inp.value= value;
+        var lab = document.createElement('label');
+        lab.htmlFor = inp.id;
+        lab.textContent = value;
+        wrap.appendChild(inp);
+        wrap.appendChild(lab);
+        return wrap;
+      }
+
+      function handleSearch() {
+        // (re)construit les critères depuis l’UI et démarre à la page 1
+        var keyword = document.getElementById('search-input').value;
+
+        var selectedTags = [];
+        document.querySelectorAll('.tag-filter:checked').forEach(function(checkbox) {
+          selectedTags.push(checkbox.value);
+        });
+
+        // + Governance (radios)
+        var rStatus = document.querySelector('input[name="DOCUMENT_STATUS"]:checked');
+        var rConf   = document.querySelector('input[name="CONFIDENTIALITY"]:checked');
+        if (rStatus) selectedTags.push(rStatus.value);
+        if (rConf)   selectedTags.push(rConf.value);
+
+        // Sauvegarde critères + reset pagination
+        currentCriteria = { keyword: keyword, tags: selectedTags };
+        pageToken = null;
+        tokenStack = [];
+
+        // Lance la recherche paginée (UI, compteur, next/prev, perf)
+        runSearch(true);
+      }
+
+      function runSearch(resetUI) {
+        var resultsContainer = document.getElementById('results-container');
+        var button = document.getElementById('search-button');
+
+        if (!currentCriteria) currentCriteria = { keyword:'', tags:[] };
+
+        resultsContainer.innerHTML = '<p class="loader">Searching...</p>';
+        button.disabled = true;
+        button.textContent = 'Searching...';
+
+        // Appel paginé
+        google.script.run
+          .withSuccessHandler(function(response) {
+            button.disabled = false;
+            button.textContent = 'Search';
+
+            if (!response || response.success === false) {
+              resultsContainer.innerHTML = '<p style="color:red">Error: ' + (response && response.error ? response.error : 'Unknown') + '</p>';
+              if (resultsMeta) resultsMeta.style.display = 'none';
+              return;
+            }
+
+            // Met à jour l’affichage des résultats
+            displayResults(response.results || []);
+
+            // Met à jour pagination + compteur
+            totalResults = Number(response.total || 0);
+            var offset = PAGE_SIZE * tokenStack.length; // offset courant = #pages passées * taille
+            var start = totalResults ? (offset + 1) : 0;
+            var end = Math.min(offset + PAGE_SIZE, totalResults);
+
+            if (resultsMeta) {
+              resultsMeta.style.display = 'flex';
+              if (elCount) elCount.textContent = totalResults + ' results';
+              if (elRange) elRange.textContent = totalResults ? (start + '-' + end) : '0-0';
+            }
+
+            // next/prev states
+            // On stocke le nextPageToken (pour NEXT), mais on ne l’empile qu’au clic “Next”
+            var nextToken = response.nextPageToken || null;
+            btnPrev && (btnPrev.disabled = tokenStack.length === 0);
+            btnNext && (btnNext.disabled = !nextToken);
+
+            // Mettre à jour le token courant pour la prochaine page
+            pageToken = nextToken ? nextToken : null;
+          })
+          .withFailureHandler(function(error) {
+            button.disabled = false;
+            button.textContent = 'Search';
+            resultsContainer.innerHTML = '<p style="color:red">Unexpected error: ' +
+              (error && error.message ? error.message : String(error)) + '</p>';
+            if (resultsMeta) resultsMeta.style.display = 'none';
+            kmToast && kmToast('Unexpected error: ' + (error && error.message ? error.message : error), 'error');
+          })
+          .advancedSearchPaged(currentCriteria, pageToken, PAGE_SIZE);
+      }
+
+      function displayResults(results) {
+        var container = document.getElementById('results-container');
+        if (!container) return;
+
+        container.innerHTML = '';
+        if (!results || !results.length) {
+          container.innerHTML = '<p>No documents found.</p>';
+          return;
+        }
+        var list = document.createElement('ul');
+        list.style.listStyleType = 'none';
+        list.style.padding = 0;
+
+        results.forEach(function(file) {
+          var li = document.createElement('li');
+          li.style.marginBottom = '10px';
+
+          var link = document.createElement('a');
+          link.href = 'https://drive.google.com/open?id=' + encodeURIComponent(file.id);
+          link.textContent = file.name;
+          link.target = '_blank';
+
+          li.appendChild(link);
+          list.appendChild(li);
+        });
+        container.appendChild(list);
+      }
+    })();
+    </script>
+    
+  </body>
+</html>

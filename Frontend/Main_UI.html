@@ -1,0 +1,158 @@
+<!-- Frontend/Main_UI.html -->
+<!DOCTYPE html>
+<html>
+  <head>
+    <? var ALL_B64 = getAllFeaturesHtmlB64(); ?>  <!-- Base64 côté serveur -->
+    <base target="_top">
+    <?!= include('Frontend/Sidebar_CSS'); ?>
+    <style>
+      .km-root { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+      .km-header { display:flex; align-items:center; gap:12px; padding:10px 12px; border-bottom:1px solid #e5e7eb; }
+      .km-title { font-size:16px; font-weight:600; flex:1; }
+      .km-tabs { display:flex; gap:10px; padding:0 12px; border-bottom:1px solid #e5e7eb; }
+      .km-tab { position:relative; display:inline-flex; align-items:center; gap:6px; padding:8px 10px; border-radius:8px;
+                cursor:pointer; user-select:none; color:#6b7280; border:1px solid transparent; background:transparent; }
+      .km-tab:hover { background:#f8fafc; color:#374151; }
+      .km-tab[aria-selected="true"] { color:#1d4ed8; background:#eef2ff; border-color:#dbeafe; }
+      .km-tab[aria-selected="true"]::after { content:""; position:absolute; left:10px; right:10px; bottom:-11px;
+                                             height:3px; background:#1d4ed8; border-radius:2px; }
+      .km-icon { width:16px; height:16px; display:inline-block; }
+      .km-content { padding:10px 12px; }
+    </style>
+  </head>
+  <body class="km-root">
+    <!-- HEADER -->
+    <div class="km-header">
+      <div class="km-title">Knowledge Base Tool</div>
+    </div>
+
+    <!-- TABS -->
+    <div class="km-tabs" role="tablist" aria-label="Features">
+      <button class="km-tab" role="tab" data-id="namer" aria-selected="true" title="Naming">
+        <span class="km-icon">✏️</span><span>Naming</span>
+      </button>
+      <button class="km-tab" role="tab" data-id="tagger" aria-selected="false" title="Tagging">
+        <span class="km-icon">🏷️</span><span>Tagging</span>
+      </button>
+      <button class="km-tab" role="tab" data-id="governance" aria-selected="false" title="Governance">
+        <span class="km-icon">⚙️</span><span>Governance</span>
+      </button>
+      <button class="km-tab" role="tab" data-id="search" aria-selected="false" title="Search">
+        <span class="km-icon">🔍</span><span>Search</span>
+      </button>
+    </div>
+
+    <!-- CONTENU : un seul conteneur -->
+    <div id="km-view" class="km-content"></div>
+
+    <!-- Fragments encodés en Base64 (aucune fuite HTML possible) -->
+    <script type="text/plain" id="tpl-namer"><?!= ALL_B64.namer ?></script>
+    <script type="text/plain" id="tpl-tagger"><?!= ALL_B64.tagger ?></script>
+    <script type="text/plain" id="tpl-search"><?!= ALL_B64.search ?></script>
+    <script type="text/plain" id="tpl-governance"><?!= ALL_B64.governance ?></script>
+
+    <script>
+      (function () {
+        const tabs = Array.from(document.querySelectorAll('.km-tab'));
+        const contentEl = document.getElementById('km-view');   //  c'est bien 'km-view' SANS point
+
+        // --- decode Base64 (standard) ---
+        function fromB64(b64) {
+          try { return atob((b64 || '').trim()); } catch (e) { return ''; }
+        }
+        function getTpl(id) {
+          const el = document.getElementById(id);
+          return el ? fromB64(el.textContent || '') : '';
+        }
+
+        // cache local pré-rendu (instantané)
+        const cacheHtml = {
+          namer:      getTpl('tpl-namer'),
+          tagger:     getTpl('tpl-tagger'),
+          search:     getTpl('tpl-search'),
+          governance: getTpl('tpl-governance')
+        };
+
+        function setActiveTab(id) {
+          tabs.forEach(b => b.setAttribute('aria-selected', b.dataset.id === id ? 'true' : 'false'));
+        }
+
+        // Injection du fragment dans #km-view (remplacement total) + exécution des scripts du fragment
+        function injectHtmlAndBoot(el, html) {
+          el.replaceChildren();               // purge
+          const wrapper = document.createElement('div');
+          wrapper.innerHTML = html;           // html = fragment (bootScript + bodyInner)
+          el.appendChild(wrapper);
+
+          // n'exécuter QUE les scripts du fragment (pas ceux du parent)
+          const scripts = Array.from(wrapper.querySelectorAll('script'));
+          for (const old of scripts) {
+            const s = document.createElement('script');
+            if (old.src) s.src = old.src;
+            if (old.type) s.type = old.type;
+            for (const a of old.attributes) {
+              if (!['src','type'].includes(a.name)) s.setAttribute(a.name, a.value);
+            }
+            if (!old.src) s.textContent = old.textContent;
+            old.parentNode.replaceChild(s, old);
+          }
+          //  NE PAS dispatcher DOMContentLoaded ici
+        }
+
+        // Chargement 100% local (fallback RPC si jamais un onglet manque)
+        function loadFeature(id) {
+          setActiveTab(id);
+          const html = cacheHtml[id];
+          if (html) {
+            injectHtmlAndBoot(contentEl, html);
+            return;
+          }
+          contentEl.innerHTML = '<div style="padding:10px;color:#6b7280;">Loading…</div>';
+          google.script.run
+            .withSuccessHandler(h => { cacheHtml[id] = h; injectHtmlAndBoot(contentEl, h); })
+            .withFailureHandler(err => {
+              contentEl.innerHTML =
+                '<div style="color:#b91c1c;padding:10px;">Erreur: ' +
+                (err && err.message ? err.message : String(err)) + '</div>';
+            })
+            .getFeatureHtml(id);
+        }
+
+        // Navigation
+        document.querySelector('.km-tabs').addEventListener('click', (e) => {
+          const btn = e.target.closest('.km-tab');
+          if (!btn) return;
+          loadFeature(btn.dataset.id);
+        });
+
+        document.addEventListener('keydown', (e) => {
+          if (!['ArrowLeft','ArrowRight'].includes(e.key)) return;
+          const ids = tabs.map(b => b.dataset.id);
+          const current = tabs.findIndex(b => b.getAttribute('aria-selected') === 'true');
+          const next = e.key === 'ArrowRight' ? (current + 1) % ids.length
+                                              : (current - 1 + ids.length) % ids.length;
+          loadFeature(ids[next]);
+          tabs[next].focus();
+        });
+
+        // Démarrage: Naming
+        loadFeature('namer');
+      })();
+      window.kmToast = function(msg, type){
+        var el = document.getElementById('km-toast');
+        if(!el) return alert(msg); // fallback
+        el.textContent = msg;
+        el.style.background = (type==='error') ? '#b91c1c' : (type==='success') ? '#166534' : '#111';
+        el.style.display='block';
+        clearTimeout(window.__kmToastTimer);
+        window.__kmToastTimer = setTimeout(function(){ el.style.display='none'; }, 2200);
+      };
+
+    </script>
+    <div id="km-toast" style="position:fixed;right:16px;bottom:16px;z-index:9999;display:none;
+      background:#111;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,.2);
+      font-size:13px;max-width:280px"></div>
+
+  </body>
+</html>
+

@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <?!= include('Frontend/Sidebar_CSS'); ?>
+    <base target="_top">
+    <!-- On réutilise notre fichier de style commun -->
+  </head>
+  <body>
+    <div class="container">
+      <h2>Set Governance</h2>
+
+      <!-- Le conteneur pour les options de statut -->
+      <div id="status-container" class="form-group">
+         <label style="font-weight: bold;">Document Status</label>
+         <div class="radio-group" id="status-options">
+            <p class="loader" style="display:none">Loading...</p>
+         </div>
+      </div>
+
+      <!-- Le conteneur pour les options de confidentialité -->
+      <div id="confidentiality-container" class="form-group">
+         <label style="font-weight: bold;">Confidentiality</label>
+         <div class="radio-group" id="confidentiality-options">
+            <!-- Les options seront chargées ici -->
+         </div>
+      </div>
+
+      <button id="save-governance-button">Save Governance</button>
+    </div>
+
+    <script>
+    // Mini utilitaire local et idempotent (décocher un radio en recliquant)
+    (function(){
+      if (window.enableRadiosUncheck) return; // évite les doublons si ré-injecté
+      window.enableRadiosUncheck = function(container){
+        if (!container || container.__kmUncheckBound) return;
+        container.__kmUncheckBound = true;
+
+        function resolveRadioFromTarget(t){
+          if (t && t.tagName === 'INPUT' && t.type === 'radio') return t;
+          const lab = t && t.closest && t.closest('label[for]');
+          if (lab) {
+            const forId = lab.getAttribute('for');
+            if (forId) {
+              const el = document.getElementById(forId);
+              if (el && el.tagName === 'INPUT' && el.type === 'radio') return el;
+            }
+          }
+          return null;
+        }
+
+        // Souris / tactile
+        container.addEventListener('pointerdown', function(e){
+          const r = resolveRadioFromTarget(e.target);
+          if (!r) return;
+          if (r.checked) {
+            e.preventDefault();
+            r.checked = false;
+            r.dispatchEvent(new Event('change', { bubbles:true }));
+          }
+        }, true);
+
+        // Clavier
+        container.addEventListener('keydown', function(e){
+          if (!(e.key === ' ' || e.key === 'Spacebar' || e.key === 'Enter')) return;
+          const r = resolveRadioFromTarget(e.target);
+          if (!r) return;
+          if (r.checked) {
+            e.preventDefault();
+            r.checked = false;
+            r.dispatchEvent(new Event('change', { bubbles:true }));
+          }
+        }, true);
+      };
+    })();
+    </script>
+    <script>
+    (function bootGovernance() {
+      // Mémoires globales des options
+      let allStatusOptions = [];
+      let allConfidentialityOptions = [];
+
+      // Brancher le bouton Save
+      const btn = document.getElementById('save-governance-button');
+      if (btn) btn.addEventListener('click', handleSaveGovernance);
+
+      const statusWrap = document.getElementById('status-options');
+      const confWrap   = document.getElementById('confidentiality-options');
+      const statusLoader = statusWrap ? statusWrap.querySelector('.loader') : null;
+      if (statusLoader) statusLoader.style.display = 'none';
+
+      // à AJOUTE ICI
+      google.script.run.withSuccessHandler(function(id){
+        if (!id) {
+          // désactiver le bouton Save
+          if (btn) {
+            btn.disabled = true;
+            btn.title = 'Open the add-on from a specific file to set governance.';
+          }
+          // griser les conteneurs
+          if (statusWrap) statusWrap.style.opacity = '0.6';
+          if (confWrap)   confWrap.style.opacity   = '0.6';
+
+          // petit message sous le titre (si pas déjà présent)
+          const container = document.querySelector('.container');
+          if (container && !document.getElementById('gov-tip-note')) {
+            const note = document.createElement('p');
+            note.id = 'gov-tip-note';
+            note.style.color = '#6b7280';
+            note.style.margin = '8px 0 0';
+            note.textContent = 'Tip: select a file in Drive and open the add-on to set its governance.';
+            container.insertBefore(note, container.firstChild.nextSibling);
+          }
+        } else {
+          //  réactiver l’UI si un fichier est bien sélectionné
+          if (btn) { btn.disabled = false; btn.title = ''; }
+          if (statusWrap) statusWrap.style.opacity = '';
+          if (confWrap)   confWrap.style.opacity   = '';
+
+          // retirer le tip si présent
+          const note = document.getElementById('gov-tip-note');
+          if (note && note.parentNode) note.parentNode.removeChild(note);
+        }
+      }).getCurrentFileId();
+
+      // 1) Bootstrap instantané
+      const bs = (window.__BOOTSTRAP__ && window.__BOOTSTRAP__.governanceInit) ? window.__BOOTSTRAP__ : null;
+      if (bs && bs.governanceInit && bs.governanceInit.success && bs.governanceInit.options) {
+        const opts = bs.governanceInit.options;
+        allStatusOptions = opts.DOCUMENT_STATUS || [];
+        allConfidentialityOptions = opts.CONFIDENTIALITY || [];
+
+        // Si on a du HTML pré-rendu, on l’injecte tout de suite
+        if (bs.governanceHtml && typeof bs.governanceHtml === 'string') {
+          const containerStatus = document.getElementById('status-options');
+          const containerConf   = document.getElementById('confidentiality-options');
+          if (containerStatus && containerConf) {
+            // governanceHtml contient les deux blocs l’un à la suite => on répartit proprement :
+            // On parse dans un div temporaire puis on déplace enfants
+            const temp = document.createElement('div');
+            temp.innerHTML = bs.governanceHtml;
+
+            // Reconstruire Status
+            containerStatus.innerHTML = '';
+            Array.from(temp.querySelectorAll('input[name="DOCUMENT_STATUS"], label[for^="DOCUMENT_STATUS_"], .radio-group-item'))
+                .forEach(el => {}); // on va plutôt injecter via split ci-dessous
+
+            // Simpler: on reconstruit depuis les arrays (évite parsing compliqué)
+            containerStatus.innerHTML = '';
+            allStatusOptions.forEach(v => createRadioOption(containerStatus, 'DOCUMENT_STATUS', v));
+
+            // Reconstruire Confidentiality
+            const containerConf2 = document.getElementById('confidentiality-options');
+            containerConf2.innerHTML = '';
+            allConfidentialityOptions.forEach(v => createRadioOption(containerConf2, 'CONFIDENTIALITY', v));
+
+            
+            enableRadiosUncheck(containerStatus);
+            enableRadiosUncheck(containerConf2);
+          }
+        } else {
+          // Pas de pré-rendu: on reconstruit côté client
+          buildFromOptions(bs.governanceInit);
+        }
+
+        // Appliquer valeurs déjà sauvegardées (instantané via bootstrap)
+        if (bs.governanceSaved && bs.governanceSaved.success) {
+          applySavedGovernance(bs.governanceSaved.saved);   //  instantané
+        } else {
+          // Fallback (rare) : on garde l’ancien en secours
+          google.script.run
+            .withSuccessHandler(function(fileId){
+              if (fileId) {
+                google.script.run
+                  .withSuccessHandler(function(govResponse){
+                    if (govResponse && govResponse.success) applySavedGovernance(govResponse.saved);
+                  })
+                  .getSavedGovernanceForFile(fileId);
+              }
+            })
+            .getCurrentFileId();
+        }
+
+        return; //  fini l'init
+      }
+
+      // 2) Fallback RPC si pas de bootstrap (rare)
+      if (statusLoader) statusLoader.style.display = 'block';
+      google.script.run
+        .withSuccessHandler(function(data){
+          if (statusLoader) statusLoader.style.display = 'none';
+          buildFromOptions(data);
+          // Puis chargement des valeurs sauvegardées
+          google.script.run
+            .withSuccessHandler(function(fileId){
+              if (fileId) {
+                google.script.run
+                  .withSuccessHandler(function(govResponse){
+                    if (govResponse && govResponse.success) applySavedGovernance(govResponse.saved);
+                  })
+                  .getSavedGovernanceForFile(fileId);
+              }
+            })
+            .getActiveDocumentId();
+        })
+        .withFailureHandler(function(err){
+          if (statusLoader) statusLoader.style.display = 'none';
+          alert("Could not load governance options: " + (err && err.message ? err.message : err));
+        })
+        .getGovernanceOptions();
+
+      // ===== helpers UI =====
+      function buildFromOptions(data) {
+        if (!data || data.success === false || !data.options) return;
+        allStatusOptions = data.options.DOCUMENT_STATUS || [];
+        allConfidentialityOptions = data.options.CONFIDENTIALITY || [];
+
+        if (statusWrap) {
+          statusWrap.innerHTML = '';
+          allStatusOptions.forEach(v => createRadioOption(statusWrap, 'DOCUMENT_STATUS', v));
+        }
+        if (confWrap) {
+          confWrap.innerHTML = '';
+          allConfidentialityOptions.forEach(v => createRadioOption(confWrap, 'CONFIDENTIALITY', v));
+        }
+        enableRadiosUncheck(statusWrap);
+        enableRadiosUncheck(confWrap);
+      }
+
+      function createRadioOption(container, category, value) {
+        const itemDiv = document.createElement('div');
+        itemDiv.className = 'radio-group-item';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = category;
+        radio.id = category + '_' + String(value).replace(/\s+/g, '-');
+        radio.value = value;
+        const label = document.createElement('label');
+        label.htmlFor = radio.id;
+        label.textContent = value;
+        itemDiv.appendChild(radio);
+        itemDiv.appendChild(label);
+        container.appendChild(itemDiv);
+      }
+
+      function applySavedGovernance(savedData) {
+        if (!savedData) return;
+        if (savedData.status) {
+          const r = document.querySelector('input[name="DOCUMENT_STATUS"][value="'+cssEscape(savedData.status)+'"]');
+          if (r) r.checked = true;
+        }
+        if (savedData.confidentiality) {
+          const r = document.querySelector('input[name="CONFIDENTIALITY"][value="'+cssEscape(savedData.confidentiality)+'"]');
+          if (r) r.checked = true;
+        }
+      }
+
+      function cssEscape(s){ return (s||'').replace(/"/g,'\\"'); }
+
+      // ===== save handler (inchangé, mais utilise les tableaux mémorisés) =====
+      function handleSaveGovernance() {
+        const button = document.getElementById('save-governance-button');
+        button.textContent = 'Saving...';
+        button.disabled = true;
+
+        const selectedStatus = document.querySelector('input[name="DOCUMENT_STATUS"]:checked');
+        const selectedConfidentiality = document.querySelector('input[name="CONFIDENTIALITY"]:checked');
+
+        const governanceData = {
+          status: selectedStatus ? selectedStatus.value : null,
+          confidentiality: selectedConfidentiality ? selectedConfidentiality.value : null,
+          allStatusOptions: allStatusOptions,
+          allConfidentialityOptions: allConfidentialityOptions
+        };
+
+        google.script.run
+          .withSuccessHandler(function(fileId) {
+            google.script.run
+              .withSuccessHandler(function(response) {
+                if (response && response.success) {
+                  kmToast(response.message || 'Governance saved', 'success');
+                  // Laisse le toast s’afficher avant de fermer
+                  setTimeout(() => google.script.host.close(), 900);
+                } else {
+                  kmToast('Error: ' + (response && response.error ? response.error : 'Unknown'), 'error');
+                  button.textContent = 'Save Governance';
+                  button.disabled = false;
+                }
+              })
+              .withFailureHandler(function(err) {
+                kmToast('Unexpected error: ' + (err && err.message ? err.message : err), 'error');
+                button.textContent = 'Save Governance';
+                button.disabled = false;
+              })
+              .saveGovernanceData(fileId, governanceData);
+          })
+          .withFailureHandler(function(error) {
+            kmToast('Error getting file ID: ' + (error && error.message ? error.message : error), 'error');
+            button.textContent = 'Save Governance';
+            button.disabled = false;
+          })
+          .getCurrentFileId();
+      }
+
+    })();
+    </script>
+
+  </body>
+</html>
